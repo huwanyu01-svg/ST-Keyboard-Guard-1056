@@ -1,7 +1,7 @@
 (function () {
     'use strict';
 
-    function isEditableNode(el) {
+    function isEditable(el) {
         if (!el || el.nodeType !== 1) return false;
 
         const tag = el.tagName;
@@ -12,86 +12,105 @@
 
         if (tag === 'INPUT') {
             const type = (el.type || 'text').toLowerCase();
-            const bad = [
-                'button', 'submit', 'checkbox', 'radio',
-                'range', 'color', 'file', 'image', 'reset'
-            ];
-            if (bad.includes(type)) return false;
+            const notEditable = new Set([
+                'button',
+                'submit',
+                'reset',
+                'checkbox',
+                'radio',
+                'range',
+                'color',
+                'file',
+                'image',
+                'hidden'
+            ]);
+
+            if (notEditable.has(type)) return false;
             return !el.disabled && !el.readOnly;
         }
 
-        if (el.isContentEditable === true) {
-            return true;
-        }
-
-        return false;
+        return el.isContentEditable === true;
     }
 
-    // 只看被点的元素自己，或者它往上的父级。
-    // 不会往下面乱翻，避免又把旁边的东西当成输入框。
-    function getEditableFromTarget(target) {
-        let node = target;
+    function findEditable(node) {
+        let current = node;
 
-        while (node && node !== document.documentElement) {
-            if (isEditableNode(node)) {
-                return node;
+        while (current && current !== document.documentElement) {
+            if (isEditable(current)) {
+                return current;
             }
-            node = node.parentElement;
+
+            if (current.tagName === 'LABEL') {
+                const direct = current.control;
+                if (direct && isEditable(direct)) {
+                    return direct;
+                }
+
+                if (current.htmlFor) {
+                    const linked = document.getElementById(current.htmlFor);
+                    if (linked && isEditable(linked)) {
+                        return linked;
+                    }
+                }
+
+                const inside = current.querySelector?.(
+                    'input, textarea, [contenteditable]'
+                );
+                if (inside && isEditable(inside)) {
+                    return inside;
+                }
+            }
+
+            current = current.parentNode;
         }
 
         return null;
     }
 
-    function shouldBlock(e) {
-        if (!e) return false;
+    function isEditableTarget(target) {
+        if (!target || target.nodeType !== 1) return false;
+        if (target === document.body || target === document.documentElement) {
+            return false;
+        }
 
-        const target = e.target;
-        const editable = getEditableFromTarget(target);
-
-        // 明确在输入框里：放行，什么都不做。
-        if (editable) return false;
-
-        // 其他地方：全部拦。
-        return true;
+        return !!findEditable(target);
     }
 
-    function blockIfNeeded(e) {
-        if (!shouldBlock(e)) return;
+    // 在焦点真正形成之前处理。
+    // 这里没有 touchstart、pointerdown、click。
+    document.addEventListener('focus', (event) => {
+        const target = event.target;
+        if (!target) return;
 
+        if (
+            target === document ||
+            target === document.documentElement ||
+            target === document.body
+        ) {
+            return;
+        }
+
+        // 明确属于可编辑内容：放行。
+        if (isEditableTarget(target)) {
+            return;
+        }
+
+        // 不是可编辑内容：只阻止它拿焦点。
         try {
-            e.preventDefault();
-            e.stopPropagation();
-            e.stopImmediatePropagation();
+            event.preventDefault();
+            event.stopPropagation();
         } catch (_) {}
-    }
+    }, true);
 
-    // 尽量在浏览器决定弹键盘之前处理。
-    window.addEventListener('touchstart', blockIfNeeded, {
-        capture: true,
-        passive: false
-    });
-
-    window.addEventListener('pointerdown', blockIfNeeded, {
-        capture: true,
-        passive: false
-    });
-
-    window.addEventListener('mousedown', blockIfNeeded, {
-        capture: true,
-        passive: false
-    });
-
-    // 挡一下脚本主动调用 .focus() 的情况。
-    // 如果是输入框，照常放行。
+    // 如果是酒馆里的脚本主动调用 .focus()，也走同一套判断。
     try {
         const originalFocus = HTMLElement.prototype.focus;
 
         HTMLElement.prototype.focus = function () {
-            if (isEditableNode(this)) {
+            if (isEditableTarget(this)) {
                 return originalFocus.apply(this, arguments);
             }
 
-            // 不是输入框，就不让它聚焦。
             return undefined;
         };
     } catch (_) {}
